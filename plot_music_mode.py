@@ -22,7 +22,7 @@ raw_rms_data = deque(maxlen=MAX_POINTS)
 smoothed_rms_data = deque(maxlen=MAX_POINTS)
 beat_times = []
 
-# Deques para banda de graves (LOW band = índice 0 en el firmware)
+# Deques para los ataques de graves y su umbral
 band_t = deque(maxlen=MAX_POINTS)
 band_flux = deque(maxlen=MAX_POINTS)
 band_thr = deque(maxlen=MAX_POINTS)
@@ -48,9 +48,8 @@ DBG_GLOBAL_RE = re.compile(
 )
 
 DBG_BAND_RE = re.compile(
-    r"^\[DBG\] Band (?P<idx>\d+) "
-    r"flux=(?P<flux>[-0-9\.]+) thr=(?P<thr>[-0-9\.]+) "
-    r"avg=(?P<avg>[-0-9\.]+) max=(?P<max>[-0-9\.]+)"
+    r"^\[DBG\] (?:Band (?P<idx>\d+) flux=|Bass onset=)"
+    r"(?P<flux>[-0-9\.]+) thr=(?P<thr>[-0-9\.]+)"
 )
 
 
@@ -70,8 +69,6 @@ def update(frame):
     if paused:
         return ax1, ax2
 
-    now = time.time() - start_time
-
     # Leer varias líneas por frame
     for _ in range(80):
         try:
@@ -85,6 +82,7 @@ def update(frame):
         line = raw_line.decode(errors="ignore").strip()
         if not line:
             continue
+        now = time.time() - start_time
 
         # Línea global de RMS / beat
         m_glob = DBG_GLOBAL_RE.match(line)
@@ -126,8 +124,8 @@ def update(frame):
         m_band = DBG_BAND_RE.match(line)
         if m_band:
             try:
-                idx = int(m_band.group("idx"))
-                if idx != 0:
+                idx = m_band.group("idx")
+                if idx is not None and int(idx) != 0:
                     continue
                 flux_val = float(m_band.group("flux"))
                 thr_val = float(m_band.group("thr"))
@@ -166,13 +164,13 @@ def update(frame):
     ax1.legend(loc="upper right")
     ax1.grid(True, alpha=0.3)
 
-    # Gráfico inferior: banda LOW (flux y umbral)
+    # Gráfico inferior: ataque de graves y umbral
     if band_t:
-        ax2.plot(band_t, band_flux, color="magenta", label="LOW flux")
-        ax2.plot(band_t, band_thr, color="red", linestyle="--", label="LOW thr")
+        ax2.plot(band_t, band_flux, color="magenta", label="Ataque graves")
+        ax2.plot(band_t, band_thr, color="red", linestyle="--", label="Umbral graves")
 
     ax2.set_xlim(t0, t_last)
-    ax2.set_ylabel("Flux LOW")
+    ax2.set_ylabel("Ataque de graves")
     ax2.set_xlabel("Tiempo (s)")
     ax2.legend(loc="upper right")
     ax2.grid(True, alpha=0.3)

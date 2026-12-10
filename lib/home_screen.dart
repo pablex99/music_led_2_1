@@ -440,7 +440,6 @@ class MusicControlSection extends StatefulWidget {
 }
 
 class _MusicControlSectionState extends State<MusicControlSection> {
-  double beatThreshold = 400;
   int musicSubmode = 0; // 0 = monocolor, 1 = multicolor
   double musicStepMs = 200;
   String statusMsg = '';
@@ -450,7 +449,6 @@ class _MusicControlSectionState extends State<MusicControlSection> {
   Future<void> sendMusicConfig({bool dynamicTrigger = false}) async {
     if (!widget.isConnected) return;
     await widget.btService.sendMusicConfig(
-      beatThreshold: beatThreshold,
       musicSubmode: musicSubmode,
       musicStepMs: musicStepMs,
     );
@@ -506,45 +504,11 @@ class _MusicControlSectionState extends State<MusicControlSection> {
           ],
         ),
         const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.surround_sound, color: Colors.deepPurple),
-            const SizedBox(width: 8),
-            Text('Sensibilidad', style: const TextStyle(fontSize: 12, fontFamily: 'PressStart2P')),
-          ],
+        const Text(
+          'Detección automática con firmware actualizado',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 10, fontFamily: 'PressStart2P'),
         ),
-        Slider(
-          min: 0,
-          max: 2000,
-          value: beatThreshold,
-          onChanged: (v) {
-            setState(() => beatThreshold = v);
-            if (dynamicChange) {
-              _scheduleDynamicMusicSend();
-            }
-          },
-          label: beatThreshold.round().toString(),
-        ),
-        Row(
-          children: const [
-            Expanded(
-              flex: 1,
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text('+ sensible', style: TextStyle(fontSize: 10, fontFamily: 'PressStart2P')),
-              ),
-            ),
-            Expanded(
-              flex: 1,
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: Text('- sensible', style: TextStyle(fontSize: 10, fontFamily: 'PressStart2P')),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 24),
         const SizedBox(height: 16),
         LayoutBuilder(
           builder: (context, constraints) {

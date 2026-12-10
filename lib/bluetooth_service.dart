@@ -83,10 +83,10 @@ class BluetoothService {
     }
   }
 
-  Future<void> sendMusicConfig({required double beatThreshold, required int musicSubmode, required double musicStepMs}) async {
+  Future<void> sendMusicConfig({required int musicSubmode, required double musicStepMs}) async {
     if (ledCharacteristic != null) {
-      // Cambia a modo música y aplica configuración
-      final cmd = 'MUSIC,${beatThreshold.round()},$musicSubmode,${musicStepMs.round()}\n';
+      // Conserva el campo de sensibilidad para firmwares anteriores.
+      final cmd = 'MUSIC,400,$musicSubmode,${musicStepMs.round()}\n';
       await ble.writeCharacteristicWithResponse(
         ledCharacteristic!,
         value: cmd.codeUnits,

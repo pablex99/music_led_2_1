@@ -9,7 +9,15 @@
 #include <BLE2902.h>
 #include <arduinoFFT.h>
 #include <vector>
+#include "beat_detector.h"
 
+#ifndef MUSIC_PREDICTION_EXPERIMENTAL
+#define MUSIC_PREDICTION_EXPERIMENTAL 0
+#endif
+#if MUSIC_PREDICTION_EXPERIMENTAL
+#include "tempo_tracker.h"
+#include "beat_recovery.h"
+#endif
 // ===============================
 // DEFINES Y UUIDs BLE
 // ===============================
@@ -37,29 +45,12 @@ const int blueChannel = 2;
 // ===============================
 // CONFIGURACIÓN FFT (ANÁLISIS DE AUDIO)
 // ===============================
-const int samples = 512;
+const int samples = 256;
 const double samplingFrequency = 4000.0;
 const unsigned long samplingPeriodUs = static_cast<unsigned long>(1000000.0 / samplingFrequency);
 double vReal[samples];
 double vImag[samples];
 ArduinoFFT<double> FFT(vReal, vImag, samples, samplingFrequency);
-
-struct FluxBandState {
-  int lowBin;
-  int highBin;
-  double avgFlux;
-  double maxFlux;
-};
-
-const int NUM_FLUX_BANDS = 3;
-FluxBandState fluxBands[NUM_FLUX_BANDS] = {
-  {8, 18, 0.0, 0.0},   // ~60-140 Hz
-  {19, 32, 0.0, 0.0},  // ~148-250 Hz
-  {33, 48, 0.0, 0.0},  // ~257-375 Hz
-};
-const double bandFluxSmoothing = 0.82;
-const double bandMaxDecay = 0.92;
-const double bandSensitivity[NUM_FLUX_BANDS] = {1.35, 1.45, 1.55};
 
 struct MeasurementReport {
   double rms = 0.0;
@@ -67,19 +58,18 @@ struct MeasurementReport {
   double agcGain = 0.0;
   bool audioSilent = true;
   bool beatDetected = false;
-  int dynamicHold = 0;
-  float beatInterval = 0.0f;
+  bool beatRecovered = false;
   float beatBrightness = 0.0f;
-  double bandFlux[NUM_FLUX_BANDS] = {0};
-  double bandThreshold[NUM_FLUX_BANDS] = {0};
-  double bandAvg[NUM_FLUX_BANDS] = {0};
-  double bandMax[NUM_FLUX_BANDS] = {0};
+  float noiseFloor = 0.0f;
+  float bassOnset = 0.0f;
+  float onsetThreshold = 0.0f;
+  float bassShare = 0.0f;
+  int clippedSamples = 0;
 };
 
 MeasurementReport lastMeasurement;
 unsigned long lastMeasurementPrintMs = 0;
 const unsigned long measurementPrintIntervalMs = 500;
-const char *bandLabels[NUM_FLUX_BANDS] = {"LOW", "MID", "HIGH"};
 
 // ===============================
 // VARIABLES DE MODOS DE OPERACIÓN
@@ -88,8 +78,12 @@ bool musicMode = false;
 bool rainbowMode = false;
 bool manualMode = true;
 bool debugEnabled = true;
+bool traceEnabled = false;
+uint32_t traceSequence = 0;
+uint32_t traceDropped = 0;
+uint16_t traceSamples[samples];
 
-#define DEBUG_PRINTF(...) do { if (debugEnabled) Serial.printf(__VA_ARGS__); } while (0)
+#define DEBUG_PRINTF(...) do { if (debugEnabled && !traceEnabled) Serial.printf(__VA_ARGS__); } while (0)
 
 // ===============================
 // VARIABLES PARA MODO ARCOÍRIS
@@ -102,17 +96,15 @@ float rainbowBrightness = 1.0f;
 // ===============================
 // VARIABLES PARA DETECCIÓN DE BEAT
 // ===============================
-double prevMag[samples / 2];
-float beatSensitivity = 1.0f; // factor global aplicado a los umbrales multibanda
-unsigned long lastBeatTime = 0;
-const int beatHoldTime = 150;
-double beatThreshold = 400.0;
+BeatDetector beatDetector;
 unsigned long lastBeatFlashOn = 0;
+bool beatFlashActive = false;
 const int beatFlashDuration = 80;
-float rollingBeatIntervalMs = 0.0f;
-unsigned long lastAudioActiveMs = 0;
-const float silenceRawRmsFloor = 90.0f;
-const unsigned long silenceReleaseMs = 650;
+#if MUSIC_PREDICTION_EXPERIMENTAL
+TempoTracker tempoTracker;
+BeatRecovery beatRecovery;
+float predictedFlashBrightness = 0.2f;
+#endif
 
 // ===============================
 // CONFIG MUSIC SUBMODE + MULTICOLOR
@@ -137,6 +129,8 @@ BLECharacteristic *pCharacteristic = nullptr;
 // PROTOTIPOS
 // ===============================
 void detectBeatAndReact();
+void updateBeatFlash();
+float startBeatFlash(unsigned long nowMs, float brightness);
 void setManualMode();
 void setMusicMode();
 void setRainbowMode();
@@ -146,6 +140,7 @@ void applyRainbowColor(int hue);
 void hsvHueToRgbInt(int hue, int &outR, int &outG, int &outB, float brightness = 1.0f);
 void logMeasurementReport(bool force = false);
 void printMeasurementReport();
+void sendAudioTrace(uint32_t firstUs, uint32_t lastUs, unsigned int lateSamples);
 void handleSerialConsole();
 void printSerialHelp();
 const char *currentModeLabel();
@@ -175,34 +170,25 @@ const char *currentModeLabel() {
 
 void printMeasurementReport() {
   Serial.printf(
-    "[MEAS] mode=%s beat=%d silent=%d rms=%.1f raw=%.1f gain=%.2f interval=%.0fms hold=%d bright=%.2f\n",
+    "[MEAS] mode=%s beat=%d recovered=%d silent=%d rms=%.1f raw=%.1f gain=%.2f bright=%.2f noise=%.1f onset=%.1f threshold=%.1f bass=%.2f clipped=%d\n",
     currentModeLabel(),
     lastMeasurement.beatDetected,
+    lastMeasurement.beatRecovered,
     lastMeasurement.audioSilent,
     lastMeasurement.rms,
     lastMeasurement.rawRms,
     lastMeasurement.agcGain,
-    lastMeasurement.beatInterval,
-    lastMeasurement.dynamicHold,
-    lastMeasurement.beatBrightness
+    lastMeasurement.beatBrightness,
+    lastMeasurement.noiseFloor,
+    lastMeasurement.bassOnset,
+    lastMeasurement.onsetThreshold,
+    lastMeasurement.bassShare,
+    lastMeasurement.clippedSamples
   );
-
-  for (int idx = 0; idx < NUM_FLUX_BANDS; ++idx) {
-    double threshold = lastMeasurement.bandThreshold[idx];
-    double ratio = threshold > 1.0 ? lastMeasurement.bandFlux[idx] / threshold : 0.0;
-    Serial.printf(
-      "[MEAS] %-4s flux=%.1f thr=%.1f ratio=%.2f avg=%.1f max=%.1f\n",
-      bandLabels[idx],
-      lastMeasurement.bandFlux[idx],
-      threshold,
-      ratio,
-      lastMeasurement.bandAvg[idx],
-      lastMeasurement.bandMax[idx]
-    );
-  }
 }
 
 void logMeasurementReport(bool force) {
+  if (traceEnabled && !force) return;
   if (!debugEnabled && !force) return;
   unsigned long now = millis();
   if (!force && (now - lastMeasurementPrintMs) < measurementPrintIntervalMs) return;
@@ -213,10 +199,16 @@ void logMeasurementReport(bool force) {
 void printSerialHelp() {
   Serial.println("[SER] Comandos disponibles por USB:");
   Serial.println("      HELP                -> Muestra este texto");
-  Serial.println("      STATS / INFO        -> Imprime la última medición (LOW/MID/HIGH)");
+  Serial.println("      STATS / INFO        -> Imprime la última medición de audio");
   Serial.println("      DEBUG <0|1>         -> Desactiva/activa captura y logs");
+  Serial.println("      TRACE <0|1>         -> Desactiva/activa visualización de audio");
   Serial.println("      MODE <MUSIC|RAINBOW|MANUAL> -> Cambia de modo rápidamente");
   Serial.println("      COLOR <R G B>       -> Fuerza color manual (0-255)");
+#if MUSIC_PREDICTION_EXPERIMENTAL
+  Serial.println("      Firmware experimental: prediccion de ritmo activa en modo MUSIC");
+#else
+  Serial.println("      Firmware normal: destellos solo por deteccion");
+#endif
 }
 
 void handleSerialConsole() {
@@ -254,6 +246,15 @@ void handleSerialConsole() {
     if (cmd == "DEBUG" && tokens.size() >= 2) {
       debugEnabled = tokens[1].toInt() != 0;
       Serial.printf("[SER] DEBUG %s\n", debugEnabled ? "ON" : "OFF");
+      continue;
+    }
+
+    if (cmd == "TRACE" && tokens.size() == 2 &&
+        (tokens[1] == "0" || tokens[1] == "1")) {
+      traceEnabled = tokens[1] == "1";
+      traceSequence = 0;
+      traceDropped = 0;
+      Serial.printf("[SER] TRACE %s\n", traceEnabled ? "ON" : "OFF");
       continue;
     }
 
@@ -333,14 +334,11 @@ class MyCallbacks : public BLECharacteristicCallbacks {
       debugEnabled = parts[1].toInt() != 0;
       Serial.printf("[BLE] DEBUG %s\n", debugEnabled ? "ON" : "OFF");
     } else if (parts[0] == "MUSIC" && parts.size() >= 4) {
-      beatThreshold = parts[1].toDouble();
-      float mappedSensitivity = parts[1].toFloat() / 400.0f;
-      beatSensitivity = constrain(mappedSensitivity, 0.6f, 3.5f);
       musicSubmode = parts[2].toInt();
       musicSubmode = constrain(musicSubmode, 0, 1);
       musicStepMs = max(5UL, static_cast<unsigned long>(parts[3].toInt()));
       setMusicMode();
-      Serial.printf("[BLE] MUSIC sens=%.2f sub=%d step=%lu\n", beatSensitivity, musicSubmode, musicStepMs);
+      Serial.printf("[BLE] MUSIC automatico sub=%d step=%lu\n", musicSubmode, musicStepMs);
     } else if (parts[0] == "RAINBOW" && parts.size() >= 3) {
       rainbowIntervalMs = max(5UL, static_cast<unsigned long>(parts[1].toInt()));
       int bright = parts[2].toInt();
@@ -384,10 +382,19 @@ void setManualMode() {
 }
 
 void setMusicMode() {
+  if (!musicMode) {
+    beatDetector.reset();
+#if MUSIC_PREDICTION_EXPERIMENTAL
+    tempoTracker.reset();
+    beatRecovery.reset();
+    predictedFlashBrightness = 0.2f;
+#endif
+    beatFlashActive = false;
+    applyColor(0, 0, 0);
+  }
   manualMode = false;
   musicMode = true;
   rainbowMode = false;
-  lastBeatFlashOn = millis();
 }
 
 void setRainbowMode() {
@@ -440,26 +447,91 @@ void hsvHueToRgbInt(int hue, int &outR, int &outG, int &outB, float brightness) 
 // ===============================
 // FUNCIONES DE AUDIO Y BEAT
 // ===============================
+void updateBeatFlash() {
+  if (musicMode && beatFlashActive &&
+      millis() - lastBeatFlashOn >= static_cast<unsigned long>(beatFlashDuration)) {
+    beatFlashActive = false;
+    applyColor(0, 0, 0);
+  }
+#if MUSIC_PREDICTION_EXPERIMENTAL
+  if (musicMode) {
+    unsigned long nowMs = millis();
+    if (tempoTracker.tick(nowMs)) startBeatFlash(nowMs, predictedFlashBrightness);
+  }
+#endif
+}
+
+float startBeatFlash(unsigned long nowMs, float brightness) {
+  if (musicSubmode == 1) brightness *= rainbowBrightness;
+  brightness = constrain(brightness, 0.15f, 1.0f);
+  lastBeatFlashOn = nowMs;
+  beatFlashActive = true;
+  applyColor(static_cast<int>(musicRed * brightness),
+             static_cast<int>(musicGreen * brightness),
+             static_cast<int>(musicBlue * brightness));
+  return brightness;
+}
+
+void sendAudioTrace(uint32_t firstUs, uint32_t lastUs, unsigned int lateSamples) {
+  static const char alphabet[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  char line[768];
+  uint32_t sequence = traceSequence++;
+  int headerLength = snprintf(
+    line, sizeof(line),
+    "[TRACE1] %lu %lu %lu %lu %u %s %d %.1f %.1f %.1f %.1f %.3f %d ",
+    static_cast<unsigned long>(sequence),
+    static_cast<unsigned long>(firstUs),
+    static_cast<unsigned long>(lastUs),
+    static_cast<unsigned long>(traceDropped),
+    lateSamples, currentModeLabel(), lastMeasurement.beatDetected,
+    lastMeasurement.rawRms, lastMeasurement.noiseFloor,
+    lastMeasurement.bassOnset, lastMeasurement.onsetThreshold,
+    lastMeasurement.bassShare, lastMeasurement.clippedSamples);
+  if (headerLength < 0 ||
+      static_cast<size_t>(headerLength) + samples * 2 + 1 > sizeof(line)) {
+    ++traceDropped;
+    return;
+  }
+  size_t length = static_cast<size_t>(headerLength);
+  for (int i = 0; i < samples; ++i) {
+    line[length++] = alphabet[traceSamples[i] >> 6];
+    line[length++] = alphabet[traceSamples[i] & 63];
+  }
+  line[length++] = '\n';
+  if (Serial.availableForWrite() < static_cast<int>(length)) {
+    ++traceDropped;
+    return;
+  }
+  Serial.write(reinterpret_cast<const uint8_t *>(line), length);
+}
+
 void detectBeatAndReact() {
-  static unsigned long nextSampleTime = micros();
   static float smoothedRms = 0.0f;
-  static float smoothedRawRms = 0.0f;
-  static bool lastSilenceState = false;
+  unsigned long sampleTime = micros();
+  int clippedSamples = 0;
+  uint32_t firstSampleUs = 0;
+  uint32_t lastSampleUs = 0;
+  unsigned int lateSamples = 0;
 
   for (int i = 0; i < samples; ++i) {
-    while ((micros() - nextSampleTime) < samplingPeriodUs) {
-      // Esperar al siguiente instante de muestreo (mantiene 4 kHz exactos)
+    while (micros() - sampleTime < samplingPeriodUs) {
+      updateBeatFlash();
     }
-    nextSampleTime += samplingPeriodUs;
+    sampleTime += samplingPeriodUs;
+    uint32_t actualSampleUs = micros();
+    if (i == 0) firstSampleUs = actualSampleUs;
+    lastSampleUs = actualSampleUs;
+    if (actualSampleUs - sampleTime >= samplingPeriodUs) ++lateSamples;
     double sample = analogRead(micPin);
+    if (traceEnabled) traceSamples[i] = static_cast<uint16_t>(sample);
+    if (sample <= 5 || sample >= 4090) ++clippedSamples;
     vReal[i] = sample;
     vImag[i] = 0;
   }
 
-  double mean = 0;
-  for (int i = 0; i < samples; ++i) {
-    mean += vReal[i];
-  }
+  double mean = 0.0;
+  for (int i = 0; i < samples; ++i) mean += vReal[i];
   mean /= samples;
 
   double maxAbs = 1.0;
@@ -467,152 +539,64 @@ void detectBeatAndReact() {
   for (int i = 0; i < samples; ++i) {
     double centered = vReal[i] - mean;
     vReal[i] = centered;
-    double absVal = fabs(centered);
-    if (absVal > maxAbs) maxAbs = absVal;
+    maxAbs = max(maxAbs, fabs(centered));
     sumSquares += centered * centered;
   }
 
   double rawRms = sqrt(sumSquares / samples);
-  double agcGain = 1300.0 / maxAbs;
-  agcGain = constrain(agcGain, 0.35, 8.0);
-  for (int i = 0; i < samples; ++i) {
-    vReal[i] *= agcGain;
-  }
-
+  double agcGain = constrain(1300.0 / maxAbs, 0.35, 8.0);
   double rms = rawRms * agcGain;
-  if (smoothedRms == 0.0f) {
-    smoothedRms = rms;
-  } else {
-    smoothedRms = 0.85f * smoothedRms + 0.15f * rms;
-  }
-  if (smoothedRawRms == 0.0f) {
-    smoothedRawRms = rawRms;
-  } else {
-    smoothedRawRms = 0.9f * smoothedRawRms + 0.1f * rawRms;
-  }
-  float beatBrightness = constrain(smoothedRms / 900.0f, 0.2f, 1.0f);
-  lastMeasurement.rms = smoothedRms;
-  lastMeasurement.rawRms = smoothedRawRms;
-  lastMeasurement.agcGain = agcGain;
-  lastMeasurement.beatBrightness = beatBrightness;
-
-  unsigned long nowMs = millis();
-  if (smoothedRawRms > silenceRawRmsFloor) {
-    lastAudioActiveMs = nowMs;
-  }
-  bool audioSilent = (nowMs - lastAudioActiveMs) > silenceReleaseMs;
-  if (audioSilent != lastSilenceState && debugEnabled) {
-    DEBUG_PRINTF("[DBG] Audio %s (raw RMS=%.1f)\n", audioSilent ? "silenced" : "active", smoothedRawRms);
-  }
-  lastSilenceState = audioSilent;
-  lastMeasurement.audioSilent = audioSilent;
-  if (audioSilent) {
-    if (musicMode && (nowMs - lastBeatFlashOn) > beatFlashDuration) {
-      applyColor(0, 0, 0);
-    }
-    for (int i = 0; i < samples / 2; ++i) {
-      prevMag[i] *= 0.6;
-    }
-    for (int idx = 0; idx < NUM_FLUX_BANDS; ++idx) {
-      fluxBands[idx].avgFlux *= bandFluxSmoothing;
-      fluxBands[idx].maxFlux *= bandMaxDecay;
-      lastMeasurement.bandFlux[idx] = 0.0;
-      lastMeasurement.bandThreshold[idx] = 0.0;
-      lastMeasurement.bandAvg[idx] = fluxBands[idx].avgFlux;
-      lastMeasurement.bandMax[idx] = fluxBands[idx].maxFlux;
-    }
-    DEBUG_PRINTF("[DBG] FFT omitida: silencio durante %lu ms\n", nowMs - lastAudioActiveMs);
-    lastMeasurement.beatDetected = false;
-    lastMeasurement.dynamicHold = beatHoldTime;
-    lastMeasurement.beatInterval = rollingBeatIntervalMs;
-    logMeasurementReport();
-    return;
-  }
+  smoothedRms = smoothedRms == 0.0f ? rms : 0.85f * smoothedRms + 0.15f * rms;
+  float brightness = constrain(smoothedRms / 900.0f, 0.2f, 1.0f);
 
   FFT.windowing(FFT_WIN_TYP_HAMMING, FFT_FORWARD);
   FFT.compute(FFT_FORWARD);
   FFT.complexToMagnitude();
 
-  nowMs = millis();
-  int dynamicHold = beatHoldTime;
-  if (rollingBeatIntervalMs > 5.0f) {
-    dynamicHold = max(dynamicHold, static_cast<int>(rollingBeatIntervalMs * 0.35f));
-  }
-  lastMeasurement.dynamicHold = dynamicHold;
-
-  bool beatDetected = false;
-  for (int idx = 0; idx < NUM_FLUX_BANDS; ++idx) {
-    FluxBandState &band = fluxBands[idx];
-    double bandFlux = 0.0;
-    int low = max(2, band.lowBin);
-    int high = min(band.highBin, (samples / 2) - 1);
-    for (int bin = low; bin <= high; ++bin) {
-      double mag = vReal[bin];
-      double diff = mag - prevMag[bin];
-      if (diff > 0) {
-        bandFlux += diff;
-      }
-      prevMag[bin] = mag;
-    }
-
-    double smoothed = bandFluxSmoothing * band.avgFlux + (1.0 - bandFluxSmoothing) * bandFlux;
-    band.avgFlux = smoothed;
-    band.maxFlux = max(bandFlux, band.maxFlux * bandMaxDecay);
-
-    double baseThreshold = band.avgFlux * bandSensitivity[idx] * beatSensitivity;
-    double peakThreshold = band.maxFlux * 0.55;
-    double threshold = max(baseThreshold, peakThreshold);
-    lastMeasurement.bandFlux[idx] = bandFlux;
-    lastMeasurement.bandThreshold[idx] = threshold;
-    lastMeasurement.bandAvg[idx] = band.avgFlux;
-    lastMeasurement.bandMax[idx] = band.maxFlux;
-    DEBUG_PRINTF("[DBG] Band %d flux=%.1f thr=%.1f avg=%.1f max=%.1f\n", idx, bandFlux, threshold, band.avgFlux, band.maxFlux);
-
-    if (bandFlux > threshold && (nowMs - lastBeatTime) > static_cast<unsigned long>(dynamicHold)) {
-      beatDetected = true;
-    }
+  double bassPower = 0.0;
+  double otherPower = 0.0;
+  for (int bin = 3; bin <= 96; ++bin) {
+    double power = vReal[bin] * vReal[bin];
+    if (bin <= 10) bassPower += power;
+    else otherPower += power;
   }
 
-  if (beatDetected) {
-    if (lastBeatTime > 0) {
-      float interval = nowMs - lastBeatTime;
-      if (rollingBeatIntervalMs <= 0.1f) {
-        rollingBeatIntervalMs = interval;
-      } else {
-        rollingBeatIntervalMs = rollingBeatIntervalMs * 0.7f + interval * 0.3f;
-      }
-    }
-    lastBeatTime = nowMs;
-    lastBeatFlashOn = nowMs;
-
-    float brightness = beatBrightness;
-    if (musicSubmode == 1) {
-      brightness *= rainbowBrightness;
-    }
-    brightness = constrain(brightness, 0.15f, 1.0f);
-
-    if (musicMode) {
-      int rv = static_cast<int>(musicRed * brightness);
-      int gv = static_cast<int>(musicGreen * brightness);
-      int bv = static_cast<int>(musicBlue * brightness);
-      applyColor(rv, gv, bv);
-      DEBUG_PRINTF("[DBG] Beat! brightness=%.2f color=%d,%d,%d interval=%.0fms\n", brightness, rv, gv, bv, rollingBeatIntervalMs);
-    } else {
-      DEBUG_PRINTF("[DBG] Beat detectado (modo %s) brightness=%.2f interval=%.0fms\n", currentModeLabel(), brightness, rollingBeatIntervalMs);
-    }
-  } else if (musicMode && (nowMs - lastBeatFlashOn) > beatFlashDuration) {
-    applyColor(0, 0, 0);
+  unsigned long nowMs = millis();
+  BeatDetector::Result result = beatDetector.process(
+    rawRms, sqrt(bassPower) / samples, sqrt(otherPower) / samples, nowMs);
+  bool beat = result.beat;
+#if MUSIC_PREDICTION_EXPERIMENTAL
+  if (musicMode) beat = beatRecovery.process(result, nowMs);
+#endif
+  if (musicMode) {
+#if MUSIC_PREDICTION_EXPERIMENTAL
+    predictedFlashBrightness = brightness;
+    if (tempoTracker.process(nowMs, beat)) brightness = startBeatFlash(nowMs, brightness);
+#else
+    if (result.beat) brightness = startBeatFlash(nowMs, brightness);
+#endif
   }
+  updateBeatFlash();
 
-  lastMeasurement.beatDetected = beatDetected;
-  lastMeasurement.beatInterval = rollingBeatIntervalMs;
-  lastMeasurement.beatBrightness = beatBrightness;
-  DEBUG_PRINTF("[DBG] RMSraw=%.1f RMS=%.1f beat=%d hold=%d silent=%d\n",
-               smoothedRawRms,
-               smoothedRms,
-               beatDetected,
-               dynamicHold,
-               audioSilent);
+  lastMeasurement.rms = smoothedRms;
+  lastMeasurement.rawRms = rawRms;
+  lastMeasurement.agcGain = agcGain;
+  lastMeasurement.beatBrightness = brightness;
+  lastMeasurement.audioSilent = !result.audioActive;
+  lastMeasurement.beatDetected = beat;
+  lastMeasurement.beatRecovered = beat && !result.beat;
+  lastMeasurement.noiseFloor = result.noiseFloor;
+  lastMeasurement.bassOnset = result.bassOnset;
+  lastMeasurement.onsetThreshold = result.onsetThreshold;
+  lastMeasurement.bassShare = result.bassShare;
+  lastMeasurement.clippedSamples = clippedSamples;
+  if (traceEnabled) {
+    sendAudioTrace(firstSampleUs, lastSampleUs, lateSamples);
+  }
+  DEBUG_PRINTF("[DBG] RMSraw=%.1f RMS=%.1f beat=%d recovered=%d hold=150 silent=%d\n",
+               rawRms, smoothedRms, beat, beat && !result.beat, !result.audioActive);
+  DEBUG_PRINTF("[DBG] Bass onset=%.1f thr=%.1f bass=%.2f noise=%.1f\n",
+               result.bassOnset, result.onsetThreshold, result.bassShare, result.noiseFloor);
   logMeasurementReport();
 }
 
@@ -620,7 +604,11 @@ void detectBeatAndReact() {
 // SETUP Y LOOP PRINCIPAL
 // ===============================
 void setup() {
+  size_t txBufferSize = Serial.setTxBufferSize(2048);
   Serial.begin(115200);
+  if (txBufferSize < 768) {
+    Serial.println("[SER] Error: buffer de transmisión insuficiente para TRACE");
+  }
   analogReadResolution(12);
   Serial.println("[SYS] Music LED listo. Escribe HELP en el monitor serial para comandos de depuración.");
   printSerialHelp();
@@ -632,7 +620,6 @@ void setup() {
   ledcSetup(blueChannel, pwmFreq, pwmResolution);
   ledcAttachPin(bluePin, blueChannel);
   setColor(0, 0, 0);
-  lastAudioActiveMs = millis();
 
   BLEDevice::init("MusicLED-ESP32");
   BLEServer *pServer = BLEDevice::createServer();
@@ -657,6 +644,7 @@ void setup() {
 
 void loop() {
   handleSerialConsole();
+  updateBeatFlash();
   unsigned long currentMillis = millis();
 
   if (musicMode) {
@@ -679,7 +667,7 @@ void loop() {
     applyColor(redVal, greenVal, blueVal);
   }
 
-  if (musicMode || debugEnabled) {
+  if (musicMode || debugEnabled || traceEnabled) {
     detectBeatAndReact();
   }
 
