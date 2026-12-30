@@ -13,6 +13,34 @@ El proyecto ofrece tres modos:
   color o cambiar entre colores.
 - **Arcoíris:** recorre los colores con velocidad y brillo configurables.
 
+Está pensado para música electrónica con bombos regulares. El micrófono
+escucha el sonido ambiente: la aplicación no reproduce ni envía audio al ESP32.
+La versión usada para este proyecto es el entorno **`esp32dev_predictivo`**,
+que intenta seguir el ritmo y completar golpes no detectados. La predicción es
+experimental y no garantiza que todos los destellos coincidan con los bombos.
+
+## Cómo funciona el sistema
+
+```text
+                         Bluetooth Low Energy
+Aplicación Flutter  ------------------------------>  ESP32
+                                                     │
+Música -> micrófono MAX9814 -> entrada ADC GPIO 35 -> │ análisis de graves
+                                                     │ detección y predicción
+                                                     │
+                         GPIO 26 / 27 / 33 (PWM) <---┘
+                                  │
+                             MOSFET R/G/B
+                                  │
+                         tira RGB analógica de 24 V
+```
+
+La app selecciona modos y envía parámetros por BLE. El ESP32 lee el micrófono,
+procesa el audio y decide cuándo encender la tira. Las tres salidas PWM regulan
+los MOSFET, que conmutan los canales de una tira RGB **analógica de positivo
+común**; no se controlan LED individuales. El adaptador de 24 V alimenta la
+tira y un convertidor proporciona los 3,3 V para el ESP32 y el micrófono.
+
 ## Elementos
 
 | Elemento | Función |
@@ -102,6 +130,40 @@ antes de cablear. Verifica también que los MOSFET, resistencias, cables,
 convertidor y fuente sean adecuados para la corriente y disipación reales de
 la tira, especialmente con el Gate controlado a 3,3 V.
 
+## Uso desde el teléfono
+
+1. Alimenta el montaje y habilita Bluetooth en el teléfono. Abre **Ritmo RGB**
+   y concede los permisos Bluetooth que solicite Android.
+2. La app busca el ESP32 anunciado como `MusicLED-ESP32`. Si no conecta, usa
+   **Reintentar** y comprueba la alimentación y la cercanía del dispositivo.
+3. Selecciona la pantalla **Manual**, **Música** o **Arcoíris**. La selección
+   de pantalla por sí sola no cambia la salida: envía la configuración con el
+   botón de aplicación correspondiente o activa **Cambio dinámico**.
+4. Con cambio dinámico desactivado, los ajustes se envían al pulsar **Aplicar
+   color** o **Aplicar configuración**. Al activarlo, la app envía los cambios
+   automáticamente tras un breve intervalo.
+
+### Manual
+
+La rueda permite seleccionar un color RGB y enviarlo para mantenerlo encendido.
+En la implementación actual, el comando manual enviado por la app no establece
+el color de música monocolor: al arrancar, este es azul. El ajuste manual y el
+modo música son controles distintos.
+
+### Música
+
+Selecciona **Monocolor** o **Multicolor**. En multicolor, **Velocidad** ajusta
+el tiempo entre pasos de color: un valor menor produce cambios más rápidos.
+**Duración del destello** ajusta el tiempo encendido y **Apagado gradual**
+activa o desactiva la transición de brillo descrita en la sección siguiente.
+El brillo de cada destello también depende del nivel de audio medido.
+
+### Arcoíris
+
+La tira recorre los colores continuamente. **Velocidad** ajusta el tiempo entre
+pasos y **Brillo** el nivel de salida. El control de brillo muestra 0–100 %, pero
+el firmware limita su mínimo efectivo al 5 %.
+
 ## Modo música
 
 La sensibilidad se ajusta automáticamente. El detector compara el aumento de
@@ -120,10 +182,32 @@ predictiva incorpora una recuperación experimental descrita abajo; la versión
 normal mantiene el detector anterior. Ambas requieren comprobación con el
 montaje y nivel de audio reales.
 
-El comando BLE sigue usando `MUSIC,400,submodo,paso_ms` para mantener
-compatibilidad. El firmware nuevo ignora el campo de sensibilidad de aplicaciones
-anteriores. El firmware anterior utilizará el valor fijo 400 enviado por la
-aplicación nueva.
+El control **Duración del destello** de la app va de 0 a 100 %. Al 0 % se
+mantienen los 80 ms anteriores. El máximo se adapta al período estimado por el
+predictor; antes de disponer de una predicción se usa la mediana de hasta cinco
+intervalos entre destellos, o 80 ms si todavía no hay un intervalo válido.
+Los valores intermedios se interpolan. Al 100 % la luz permanece encendida
+hasta el siguiente destello o hasta cambiar de modo, incluso si este se retrasa.
+
+El botón **Apagado gradual** activa o desactiva una bajada lineal del brillo
+durante la duración seleccionada. Con el control al 100 %, la transición llega
+aproximadamente al 10 % del brillo inicial y lo mantiene hasta el siguiente
+destello; la visibilidad de ese mínimo depende de la tira. Con
+transición desactivada, el brillo permanece constante. Los cambios se aplican
+con **Aplicar configuración** o automáticamente con **Cambio dinámico**. Ambas
+selecciones se conservan al cambiar de pantalla mientras la app siga abierta.
+
+El siguiente bombo no se conoce de antemano: cambios de tempo, golpes perdidos,
+falsos o irregulares y el tiempo de procesamiento pueden hacer que la duración
+estimada no coincida exactamente con el próximo golpe. Al 100 % no se apaga
+por temporizador; sin nuevos destellos puede permanecer encendido indefinidamente.
+La predicción también puede continuar durante silencios, como se indica abajo.
+
+El comando BLE es `MUSIC,opcion,submodo,paso_ms,duracion_porcentaje`: `opcion`
+es `400` sin transición y `401` con transición. El último campo es opcional y
+una app anterior que envía `400` mantiene la transición desactivada. El firmware
+de la versión anterior ignoraba `opcion`, por lo que seguirá funcionando pero
+sin apagado gradual. Se necesitan la app y el firmware nuevos para ambas mejoras.
 
 ### Firmware experimental con predicción de ritmo
 
@@ -156,18 +240,10 @@ la canción; esta conducta es provisional. Salir y volver al modo música
 reinicia el seguimiento. El brillo de los pulsos usa el último nivel de audio
 medido y puede cambiar durante un descanso.
 
-Para compilar sin conectar ni cargar el ESP32:
-
-```powershell
-pio run -e esp32dev_predictivo
-```
-
-Para probar la versión experimental, una vez comprobadas las precauciones de
-alimentación indicadas abajo, carga `esp32dev_predictivo` con PlatformIO. Para
-volver al comportamiento anterior, carga el entorno `esp32dev`. La selección
-es al compilar y cargar, no desde la app, y no queda guardada por separado en
-la placa. El comando serie `HELP` indica cuál de las dos versiones está activa.
-No se necesita reinstalar la aplicación por este cambio.
+La selección del entorno se realiza al compilar y cargar, no desde la app. El
+comando serie `HELP` indica cuál de las dos versiones está activa. Cambiar entre
+entornos no requiere reinstalar la app; para los controles de duración y
+apagado gradual sí se necesitan versiones compatibles de app y firmware.
 
 La marca `beat` de `TRACE1` representa las detecciones que recibe el seguidor,
 incluidas las recuperadas, no los pulsos predichos ni los destellos reales.
@@ -179,6 +255,86 @@ una acción del firmware. El cálculo y el temporizador pueden retrasarse por
 FFT, BLE y otras tareas; no se ha medido su latencia ni la carga real en placa.
 Verifica visualmente el ritmo y la saturación del micrófono antes de usarlo en
 un evento.
+
+## Comunicación Bluetooth
+
+El ESP32 publica el servicio `0000ffe0-0000-1000-8000-00805f9b34fb` y la
+característica de escritura `0000ffe1-0000-1000-8000-00805f9b34fb`. La app usa
+escrituras BLE con respuesta; no transmite audio. El firmware no configura
+autenticación BLE adicional, por lo que conviene usarlo en un entorno controlado.
+
+| Comando | Función |
+| --- | --- |
+| `MANUAL,R,G,B` | Cambia a manual y aplica canales entre 0 y 255. |
+| `MUSIC,opcion,submodo,paso_ms,duracion` | Activa música; `submodo` es 0 para monocolor o 1 para multicolor. |
+| `RAINBOW,paso_ms,brillo` | Activa arcoíris con intervalo en milisegundos y brillo porcentual. |
+| `COLOR,R,G,B` | Alternativa de texto para cambiar a manual. |
+| `DEBUG,0` / `DEBUG,1` | Desactiva o activa los registros de diagnóstico. |
+
+En `MUSIC`, la duración es 0–100 y `opcion` es 400 sin apagado gradual o 401
+con él. La app conserva el mensaje en un máximo de 20 bytes para la conexión
+BLE. El firmware también acepta el mensaje anterior sin duración: en ese caso
+usa 0 %. La app y el ESP32 no sincronizan ajustes guardados entre reinicios;
+después de reconectar o reiniciar, vuelve a enviar la configuración deseada.
+
+## Compilación y carga
+
+### Firmware ESP32
+
+Se necesita PlatformIO con la placa `esp32dev`. El archivo `platformio.ini` fija
+Espressif 32 6.12.0, utiliza Arduino para ESP32 y la biblioteca BLE incluida en
+ese framework; `arduinoFFT` se instala como dependencia de PlatformIO.
+
+Desde la carpeta del proyecto, compila el entorno predictivo sin cargarlo:
+
+```powershell
+pio run -e esp32dev_predictivo
+```
+
+Para cargarlo por USB, sustituye `COM5` por el puerto real:
+
+```powershell
+pio run -e esp32dev_predictivo -t upload --upload-port COM5
+```
+
+Si `pio` no está en el `PATH` en Windows, puedes usar en su lugar
+`& "$env:USERPROFILE\.platformio\penv\Scripts\platformio.exe"` seguido de los
+mismos argumentos. Antes de conectar USB, sigue las precauciones de alimentación
+al final de este documento. No se debe cargar el entorno `esp32dev` por error
+cuando se quiera conservar el seguimiento predictivo.
+
+### Aplicación Android
+
+El entorno utilizado para preparar la app es Flutter 3.38.7 con Dart 3.10.7,
+Java 21 y el SDK de Android. Con Flutter disponible en el `PATH`:
+
+```powershell
+flutter pub get
+flutter test test\music_control_test.dart
+flutter build apk --release
+```
+
+La APK se genera en `build/app/outputs/flutter-apk/app-release.apk` y se puede
+transferir al teléfono para instalarla. El proyecto configura actualmente la
+firma de **depuración** también para `release`: es apropiada para pruebas
+locales, no para distribución definitiva. Android solo puede actualizar una app
+existente si la firma es compatible. Los directorios de otras plataformas son
+parte del proyecto Flutter, pero aquí la preparación y la prueba se refieren a
+Android.
+
+## Organización del repositorio
+
+| Ruta | Contenido |
+| --- | --- |
+| [`src/main.ino`](src/main.ino) | Pines, BLE, modos, muestreo de audio y salidas PWM. |
+| [`src/beat_detector.h`](src/beat_detector.h) | Detección adaptativa de ataques de graves. |
+| [`src/tempo_tracker.h`](src/tempo_tracker.h) y [`src/beat_recovery.h`](src/beat_recovery.h) | Seguimiento predictivo del tempo y recuperación experimental de golpes. |
+| [`src/flash_duration.h`](src/flash_duration.h) | Duración y curva de atenuación de los destellos. |
+| [`lib/`](lib/) | Interfaz Flutter, selector de color y comunicación BLE. |
+| [`android/`](android/) | Configuración de compilación de la aplicación Android. |
+| [`test/`](test/) | Pruebas de los controles y de los algoritmos. |
+| [`capturas/`](capturas/) | Capturas de audio y referencias usadas para análisis. |
+| `visualize_audio.py`, `simulate_tempo.py` y otros scripts Python | Visualización, simulación y comparación de detecciones. |
 
 ## Diagnóstico
 

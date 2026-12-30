@@ -55,6 +55,7 @@ int main(int argc, char **argv) {
     if (t == 11500) {
       CHECK(tracker.locked());
       CHECK(std::fabs(tracker.bpm() - 120.0f) < 1.0f);
+      CHECK(tracker.predictedPeriodMs() >= 495 && tracker.predictedPeriodMs() <= 505);
     }
   }
   CHECK(firstFlashes >= 22);
@@ -64,6 +65,7 @@ int main(int argc, char **argv) {
 
   tracker.reset();
   CHECK(!tracker.locked());
+  CHECK(tracker.predictedPeriodMs() == 0);
   CHECK(!tracker.tick(49000));
   CHECK(tracker.process(49000, true));
   CHECK(!tracker.process(49050, true));

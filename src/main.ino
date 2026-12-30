@@ -8,8 +8,10 @@
 #include <BLEUtils.h>
 #include <BLE2902.h>
 #include <arduinoFFT.h>
+#include <atomic>
 #include <vector>
 #include "beat_detector.h"
+#include "flash_duration.h"
 
 #ifndef MUSIC_PREDICTION_EXPERIMENTAL
 #define MUSIC_PREDICTION_EXPERIMENTAL 0
@@ -99,7 +101,13 @@ float rainbowBrightness = 1.0f;
 BeatDetector beatDetector;
 unsigned long lastBeatFlashOn = 0;
 bool beatFlashActive = false;
-const int beatFlashDuration = 80;
+int flashRed = 0, flashGreen = 0, flashBlue = 0;
+uint8_t lastFlashLevel = 255;
+unsigned long lastFlashRenderMs = 0;
+FlashDuration flashDuration;
+std::atomic<uint8_t> flashDurationPercent{0};
+std::atomic<bool> flashFadeEnabled{false};
+std::atomic<bool> resetFlashDuration{false};
 #if MUSIC_PREDICTION_EXPERIMENTAL
 TempoTracker tempoTracker;
 BeatRecovery beatRecovery;
@@ -334,11 +342,27 @@ class MyCallbacks : public BLECharacteristicCallbacks {
       debugEnabled = parts[1].toInt() != 0;
       Serial.printf("[BLE] DEBUG %s\n", debugEnabled ? "ON" : "OFF");
     } else if (parts[0] == "MUSIC" && parts.size() >= 4) {
+      uint8_t durationPercent = 0;
+      if (parts.size() >= 5) {
+        const String &value = parts[4];
+        bool valid = value.length() > 0 && value.length() <= 3;
+        for (unsigned int i = 0; i < value.length(); ++i) {
+          if (value[i] < '0' || value[i] > '9') valid = false;
+        }
+        if (!valid || value.toInt() > 100) {
+          Serial.println("[BLE] Duracion de destello invalida (0-100)");
+          return;
+        }
+        durationPercent = static_cast<uint8_t>(value.toInt());
+      }
       musicSubmode = parts[2].toInt();
       musicSubmode = constrain(musicSubmode, 0, 1);
       musicStepMs = max(5UL, static_cast<unsigned long>(parts[3].toInt()));
+      flashDurationPercent.store(durationPercent);
+      flashFadeEnabled.store(parts[1] == "401");
       setMusicMode();
-      Serial.printf("[BLE] MUSIC automatico sub=%d step=%lu\n", musicSubmode, musicStepMs);
+      Serial.printf("[BLE] MUSIC automatico sub=%d step=%lu duracion=%d%% fade=%d\n",
+                    musicSubmode, musicStepMs, durationPercent, flashFadeEnabled.load());
     } else if (parts[0] == "RAINBOW" && parts.size() >= 3) {
       rainbowIntervalMs = max(5UL, static_cast<unsigned long>(parts[1].toInt()));
       int bright = parts[2].toInt();
@@ -384,6 +408,7 @@ void setManualMode() {
 void setMusicMode() {
   if (!musicMode) {
     beatDetector.reset();
+    resetFlashDuration.store(true);
 #if MUSIC_PREDICTION_EXPERIMENTAL
     tempoTracker.reset();
     beatRecovery.reset();
@@ -448,14 +473,29 @@ void hsvHueToRgbInt(int hue, int &outR, int &outG, int &outB, float brightness) 
 // FUNCIONES DE AUDIO Y BEAT
 // ===============================
 void updateBeatFlash() {
-  if (musicMode && beatFlashActive &&
-      millis() - lastBeatFlashOn >= static_cast<unsigned long>(beatFlashDuration)) {
-    beatFlashActive = false;
-    applyColor(0, 0, 0);
+  if (resetFlashDuration.exchange(false)) flashDuration.reset();
+  unsigned long nowMs = millis();
+  if (musicMode && beatFlashActive) {
+    const uint8_t percent = flashDurationPercent.load();
+    const bool fade = flashFadeEnabled.load();
+    if (percent < 100 && nowMs - lastBeatFlashOn >= flashDuration.durationMs(percent)) {
+      beatFlashActive = false;
+      applyColor(0, 0, 0);
+    } else if ((fade || lastFlashLevel != 255) && nowMs - lastFlashRenderMs >= 10) {
+      const uint8_t level = flashDuration.levelAt(nowMs, percent, fade);
+      if (level != lastFlashLevel) {
+        const auto scale = [level](int channel) {
+          if (channel == 0) return 0;
+          return max(1, channel * static_cast<int>(level) / 255);
+        };
+        applyColor(scale(flashRed), scale(flashGreen), scale(flashBlue));
+        lastFlashLevel = level;
+      }
+      lastFlashRenderMs = nowMs;
+    }
   }
 #if MUSIC_PREDICTION_EXPERIMENTAL
   if (musicMode) {
-    unsigned long nowMs = millis();
     if (tempoTracker.tick(nowMs)) startBeatFlash(nowMs, predictedFlashBrightness);
   }
 #endif
@@ -464,11 +504,20 @@ void updateBeatFlash() {
 float startBeatFlash(unsigned long nowMs, float brightness) {
   if (musicSubmode == 1) brightness *= rainbowBrightness;
   brightness = constrain(brightness, 0.15f, 1.0f);
+  if (resetFlashDuration.exchange(false)) flashDuration.reset();
+  uint32_t predictedPeriodMs = 0;
+#if MUSIC_PREDICTION_EXPERIMENTAL
+  predictedPeriodMs = tempoTracker.predictedPeriodMs();
+#endif
+  flashDuration.start(nowMs, predictedPeriodMs);
   lastBeatFlashOn = nowMs;
+  lastFlashRenderMs = nowMs;
+  lastFlashLevel = 255;
   beatFlashActive = true;
-  applyColor(static_cast<int>(musicRed * brightness),
-             static_cast<int>(musicGreen * brightness),
-             static_cast<int>(musicBlue * brightness));
+  flashRed = static_cast<int>(musicRed * brightness);
+  flashGreen = static_cast<int>(musicGreen * brightness);
+  flashBlue = static_cast<int>(musicBlue * brightness);
+  applyColor(flashRed, flashGreen, flashBlue);
   return brightness;
 }
 

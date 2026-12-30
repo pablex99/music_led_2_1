@@ -75,6 +75,7 @@ class TempoTracker {
 
   bool locked() const { return locked_; }
   float bpm() const { return bpm_; }
+  uint32_t predictedPeriodMs() const { return gridValid_ ? periodMs_ : 0; }
 
  private:
   static const int kCapacity = 82;

@@ -3,6 +3,22 @@ import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'dart:async';
 
+String musicConfigCommand({
+  required int musicSubmode,
+  required double musicStepMs,
+  required int flashDurationPercent,
+  required bool flashFadeEnabled,
+}) {
+  if (musicSubmode < 0 || musicSubmode > 1 ||
+      !musicStepMs.isFinite || musicStepMs < 5 || musicStepMs > 5000 ||
+      flashDurationPercent < 0 || flashDurationPercent > 100) {
+    throw ArgumentError('Configuración de música fuera de rango');
+  }
+  // Sin salto de línea para mantener el comando dentro de 20 bytes BLE.
+  final legacyField = flashFadeEnabled ? 401 : 400;
+  return 'MUSIC,$legacyField,$musicSubmode,${musicStepMs.round()},$flashDurationPercent';
+}
+
 class BluetoothService {
     Future<void> ensurePermissions() async {
       await [
@@ -10,7 +26,7 @@ class BluetoothService {
         Permission.bluetoothConnect,
       ].request();
     }
-  final FlutterReactiveBle ble = FlutterReactiveBle();
+  late final FlutterReactiveBle ble = FlutterReactiveBle();
   DiscoveredDevice? connectedDevice;
   QualifiedCharacteristic? ledCharacteristic;
 
@@ -83,15 +99,26 @@ class BluetoothService {
     }
   }
 
-  Future<void> sendMusicConfig({required int musicSubmode, required double musicStepMs}) async {
-    if (ledCharacteristic != null) {
-      // Conserva el campo de sensibilidad para firmwares anteriores.
-      final cmd = 'MUSIC,400,$musicSubmode,${musicStepMs.round()}\n';
-      await ble.writeCharacteristicWithResponse(
-        ledCharacteristic!,
-        value: cmd.codeUnits,
-      );
+  Future<void> sendMusicConfig({
+    required int musicSubmode,
+    required double musicStepMs,
+    required int flashDurationPercent,
+    required bool flashFadeEnabled,
+  }) async {
+    final characteristic = ledCharacteristic;
+    if (characteristic == null) {
+      throw StateError('Bluetooth desconectado');
     }
+    final cmd = musicConfigCommand(
+      musicSubmode: musicSubmode,
+      musicStepMs: musicStepMs,
+      flashDurationPercent: flashDurationPercent,
+      flashFadeEnabled: flashFadeEnabled,
+    );
+    await ble.writeCharacteristicWithResponse(
+      characteristic,
+      value: cmd.codeUnits,
+    );
   }
 
   Future<void> sendRainbowConfig({required double rainbowSpeed, required double rainbowBrightness}) async {
