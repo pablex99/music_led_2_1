@@ -12,6 +12,7 @@
 #include <vector>
 #include "beat_detector.h"
 #include "flash_duration.h"
+#include "music_config.h"
 
 #ifndef MUSIC_PREDICTION_EXPERIMENTAL
 #define MUSIC_PREDICTION_EXPERIMENTAL 0
@@ -103,10 +104,13 @@ unsigned long lastBeatFlashOn = 0;
 bool beatFlashActive = false;
 int flashRed = 0, flashGreen = 0, flashBlue = 0;
 uint8_t lastFlashLevel = 255;
+uint8_t lastFlashBrightness = 100;
 unsigned long lastFlashRenderMs = 0;
 FlashDuration flashDuration;
 std::atomic<uint8_t> flashDurationPercent{0};
 std::atomic<bool> flashFadeEnabled{false};
+std::atomic<uint8_t> flashTransitionPercent{100};
+std::atomic<uint8_t> musicBrightnessPercent{100};
 std::atomic<bool> resetFlashDuration{false};
 #if MUSIC_PREDICTION_EXPERIMENTAL
 TempoTracker tempoTracker;
@@ -326,6 +330,25 @@ class MyCallbacks : public BLECharacteristicCallbacks {
       return;
     }
 
+    if (rxValue.length() >= 2 && rxValue[0] == 'M' && rxValue[1] == '2') {
+      MusicConfig config;
+      if (!parseMusicConfig(rxValue.data(), rxValue.length(), config)) {
+        Serial.println("[BLE] Configuracion de musica invalida");
+        return;
+      }
+      musicSubmode = config.submode;
+      musicStepMs = config.stepMs;
+      flashDurationPercent.store(config.durationPercent);
+      flashFadeEnabled.store(config.fadeEnabled);
+      flashTransitionPercent.store(config.transitionPercent);
+      musicBrightnessPercent.store(config.brightnessPercent);
+      setMusicMode();
+      Serial.printf("[BLE] MUSIC sub=%d step=%lu duracion=%d%% fade=%d transicion=%d%% brillo=%d%%\n",
+                    musicSubmode, musicStepMs, config.durationPercent, config.fadeEnabled,
+                    config.transitionPercent, config.brightnessPercent);
+      return;
+    }
+
     String cmd = String(rxValue.c_str());
     cmd.trim();
     auto parts = split(cmd, ',');
@@ -360,6 +383,8 @@ class MyCallbacks : public BLECharacteristicCallbacks {
       musicStepMs = max(5UL, static_cast<unsigned long>(parts[3].toInt()));
       flashDurationPercent.store(durationPercent);
       flashFadeEnabled.store(parts[1] == "401");
+      flashTransitionPercent.store(100);
+      musicBrightnessPercent.store(100);
       setMusicMode();
       Serial.printf("[BLE] MUSIC automatico sub=%d step=%lu duracion=%d%% fade=%d\n",
                     musicSubmode, musicStepMs, durationPercent, flashFadeEnabled.load());
@@ -472,24 +497,30 @@ void hsvHueToRgbInt(int hue, int &outR, int &outG, int &outB, float brightness) 
 // ===============================
 // FUNCIONES DE AUDIO Y BEAT
 // ===============================
+void renderBeatFlash(uint8_t level, uint8_t brightness) {
+  applyColor(FlashDuration::scaleChannel(flashRed, level, brightness),
+             FlashDuration::scaleChannel(flashGreen, level, brightness),
+             FlashDuration::scaleChannel(flashBlue, level, brightness));
+  lastFlashLevel = level;
+  lastFlashBrightness = brightness;
+}
+
 void updateBeatFlash() {
   if (resetFlashDuration.exchange(false)) flashDuration.reset();
   unsigned long nowMs = millis();
   if (musicMode && beatFlashActive) {
     const uint8_t percent = flashDurationPercent.load();
     const bool fade = flashFadeEnabled.load();
+    const uint8_t brightness = musicBrightnessPercent.load();
     if (percent < 100 && nowMs - lastBeatFlashOn >= flashDuration.durationMs(percent)) {
       beatFlashActive = false;
       applyColor(0, 0, 0);
-    } else if ((fade || lastFlashLevel != 255) && nowMs - lastFlashRenderMs >= 10) {
-      const uint8_t level = flashDuration.levelAt(nowMs, percent, fade);
-      if (level != lastFlashLevel) {
-        const auto scale = [level](int channel) {
-          if (channel == 0) return 0;
-          return max(1, channel * static_cast<int>(level) / 255);
-        };
-        applyColor(scale(flashRed), scale(flashGreen), scale(flashBlue));
-        lastFlashLevel = level;
+    } else if ((fade || lastFlashLevel != 255 || brightness != lastFlashBrightness) &&
+               nowMs - lastFlashRenderMs >= 10) {
+      const uint8_t level = flashDuration.levelAt(
+          nowMs, percent, fade, flashTransitionPercent.load());
+      if (level != lastFlashLevel || brightness != lastFlashBrightness) {
+        renderBeatFlash(level, brightness);
       }
       lastFlashRenderMs = nowMs;
     }
@@ -512,12 +543,11 @@ float startBeatFlash(unsigned long nowMs, float brightness) {
   flashDuration.start(nowMs, predictedPeriodMs);
   lastBeatFlashOn = nowMs;
   lastFlashRenderMs = nowMs;
-  lastFlashLevel = 255;
   beatFlashActive = true;
   flashRed = static_cast<int>(musicRed * brightness);
   flashGreen = static_cast<int>(musicGreen * brightness);
   flashBlue = static_cast<int>(musicBlue * brightness);
-  applyColor(flashRed, flashGreen, flashBlue);
+  renderBeatFlash(255, musicBrightnessPercent.load());
   return brightness;
 }
 

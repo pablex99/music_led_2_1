@@ -34,16 +34,28 @@ class FlashDuration {
     return kMinimumMs + (range * bounded) / 100;
   }
 
-  uint8_t levelAt(uint32_t nowMs, uint8_t percent, bool fade) const {
+  uint8_t levelAt(uint32_t nowMs, uint8_t percent, bool fade,
+                  uint8_t transitionPercent = 100) const {
     const uint32_t elapsed = nowMs - previousMs_;
     const uint32_t duration = durationMs(percent);
     if (elapsed >= duration) {
       if (percent < 100) return 0;
       return fade ? kContinuousMinimumLevel : 255;
     }
-    if (!fade) return 255;
+    if (!fade || transitionPercent == 0) return 255;
+    const uint8_t bounded = transitionPercent > 100 ? 100 : transitionPercent;
+    const uint32_t fadeMs = (duration * bounded + 99) / 100;
+    const uint32_t fadeStart = duration - fadeMs;
+    if (elapsed <= fadeStart) return 255;
     const uint8_t minimum = percent >= 100 ? kContinuousMinimumLevel : 1;
-    return static_cast<uint8_t>(255 - (elapsed * (255 - minimum) / duration));
+    return static_cast<uint8_t>(255 - ((elapsed - fadeStart) * (255 - minimum) / fadeMs));
+  }
+
+  static uint8_t scaleChannel(uint8_t channel, uint8_t level, uint8_t brightness) {
+    if (channel == 0 || level == 0 || brightness == 0) return 0;
+    const uint8_t bounded = brightness > 100 ? 100 : brightness;
+    const uint32_t value = static_cast<uint32_t>(channel) * level * bounded / 25500;
+    return static_cast<uint8_t>(value == 0 ? 1 : value);
   }
 
  private:

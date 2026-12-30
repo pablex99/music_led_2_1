@@ -87,6 +87,8 @@ class _HomeScreenState extends State<HomeScreen> {
   int selectedMode = 0;
   double musicFlashDuration = 0;
   bool musicFlashFade = false;
+  double musicFlashTransition = 100;
+  double musicBrightness = 100;
   BluetoothService btService = BluetoothService();
   bool isConnected = false;
   String statusMsg = '';
@@ -99,15 +101,26 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> connectBluetooth() async {
     setState(() { statusMsg = 'Buscando dispositivos...'; });
-    var devices = await btService.scanForDevices();
-    if (devices.isNotEmpty) {
-      bool ok = await btService.connectToDevice(devices.first);
+    try {
+      var devices = await btService.scanForDevices();
+      if (!mounted) return;
+      if (devices.isNotEmpty) {
+        setState(() { statusMsg = 'Conectando...'; });
+        bool ok = await btService.connectToDevice(devices.first);
+        if (!mounted) return;
+        setState(() {
+          isConnected = ok;
+          statusMsg = ok ? 'Conectado a ${devices.first.name}' : 'No se pudo conectar';
+        });
+      } else {
+        setState(() { statusMsg = 'No se encontraron dispositivos.'; });
+      }
+    } catch (error) {
+      if (!mounted) return;
       setState(() {
-        isConnected = ok;
-        statusMsg = ok ? 'Conectado a ${devices.first.name}' : 'No se pudo conectar';
+        isConnected = false;
+        statusMsg = error is StateError ? error.message : 'Error Bluetooth: $error';
       });
-    } else {
-      setState(() { statusMsg = 'No se encontraron dispositivos.'; });
     }
   }
 
@@ -143,6 +156,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   onFlashDurationChanged: (value) => setState(() => musicFlashDuration = value),
                   flashFadeEnabled: musicFlashFade,
                   onFlashFadeChanged: (value) => setState(() => musicFlashFade = value),
+                  flashTransition: musicFlashTransition,
+                  onFlashTransitionChanged: (value) => setState(() => musicFlashTransition = value),
+                  brightness: musicBrightness,
+                  onBrightnessChanged: (value) => setState(() => musicBrightness = value),
                 )
               else
                 RainbowControlSection(btService: btService, isConnected: isConnected),
@@ -447,6 +464,10 @@ class MusicControlSection extends StatefulWidget {
   final ValueChanged<double> onFlashDurationChanged;
   final bool flashFadeEnabled;
   final ValueChanged<bool> onFlashFadeChanged;
+  final double flashTransition;
+  final ValueChanged<double> onFlashTransitionChanged;
+  final double brightness;
+  final ValueChanged<double> onBrightnessChanged;
   const MusicControlSection({
     super.key,
     required this.btService,
@@ -455,6 +476,10 @@ class MusicControlSection extends StatefulWidget {
     required this.onFlashDurationChanged,
     required this.flashFadeEnabled,
     required this.onFlashFadeChanged,
+    required this.flashTransition,
+    required this.onFlashTransitionChanged,
+    required this.brightness,
+    required this.onBrightnessChanged,
   });
   @override
   State<MusicControlSection> createState() => _MusicControlSectionState();
@@ -465,6 +490,8 @@ class _MusicControlSectionState extends State<MusicControlSection> {
   double musicStepMs = 200;
   late double flashDuration;
   late bool flashFadeEnabled;
+  late double flashTransition;
+  late double brightness;
   String statusMsg = '';
   bool dynamicChange = false;
   Timer? _musicConfigTimer;
@@ -474,6 +501,8 @@ class _MusicControlSectionState extends State<MusicControlSection> {
     super.initState();
     flashDuration = widget.flashDuration;
     flashFadeEnabled = widget.flashFadeEnabled;
+    flashTransition = widget.flashTransition;
+    brightness = widget.brightness;
   }
 
   Future<void> sendMusicConfig({bool dynamicTrigger = false}) async {
@@ -484,6 +513,8 @@ class _MusicControlSectionState extends State<MusicControlSection> {
         musicStepMs: musicStepMs,
         flashDurationPercent: flashDuration.round(),
         flashFadeEnabled: flashFadeEnabled,
+        flashTransitionPercent: flashTransition.round(),
+        musicBrightnessPercent: brightness.round(),
       );
       if (!mounted) return;
       setState(() { statusMsg = dynamicTrigger ? 'Configuración enviada dinámicamente' : 'Configuración enviada'; });
@@ -579,6 +610,7 @@ class _MusicControlSectionState extends State<MusicControlSection> {
           style: TextStyle(fontSize: 10, fontFamily: 'PressStart2P'),
         ),
         Slider(
+          key: const ValueKey('flashDuration'),
           min: 0,
           max: 100,
           divisions: 100,
@@ -607,6 +639,52 @@ class _MusicControlSectionState extends State<MusicControlSection> {
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 9, fontFamily: 'PressStart2P'),
           ),
+        ),
+        const SizedBox(height: 12),
+        const Text(
+          'Transición de apagado',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 10, fontFamily: 'PressStart2P'),
+        ),
+        Slider(
+          key: const ValueKey('flashTransition'),
+          min: 0,
+          max: 100,
+          divisions: 100,
+          value: flashTransition,
+          onChanged: flashFadeEnabled ? (value) {
+            setState(() => flashTransition = value);
+            widget.onFlashTransitionChanged(value);
+            if (dynamicChange) _scheduleDynamicMusicSend();
+          } : null,
+          label: '${flashTransition.round()}%',
+        ),
+        Text(
+          '${flashTransition.round()}%',
+          style: const TextStyle(fontSize: 10, fontFamily: 'PressStart2P'),
+        ),
+        const SizedBox(height: 18),
+        const Text(
+          'Brillo de música',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 10, fontFamily: 'PressStart2P'),
+        ),
+        Slider(
+          key: const ValueKey('musicBrightness'),
+          min: 0,
+          max: 100,
+          divisions: 100,
+          value: brightness,
+          onChanged: (value) {
+            setState(() => brightness = value);
+            widget.onBrightnessChanged(value);
+            if (dynamicChange) _scheduleDynamicMusicSend();
+          },
+          label: '${brightness.round()}%',
+        ),
+        Text(
+          '${brightness.round()}%',
+          style: const TextStyle(fontSize: 10, fontFamily: 'PressStart2P'),
         ),
         const SizedBox(height: 18),
         if (musicSubmode == 1) ...[

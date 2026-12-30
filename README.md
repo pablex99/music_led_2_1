@@ -132,10 +132,12 @@ la tira, especialmente con el Gate controlado a 3,3 V.
 
 ## Uso desde el teléfono
 
-1. Alimenta el montaje y habilita Bluetooth en el teléfono. Abre **Ritmo RGB**
-   y concede los permisos Bluetooth que solicite Android.
-2. La app busca el ESP32 anunciado como `MusicLED-ESP32`. Si no conecta, usa
-   **Reintentar** y comprueba la alimentación y la cercanía del dispositivo.
+1. Alimenta el montaje y habilita Bluetooth y la ubicación (GPS) en el
+   teléfono. Abre **Ritmo RGB** y concede los permisos de **Dispositivos
+   cercanos** y **Ubicación**; Android los necesita para buscar el ESP32.
+2. La app busca el ESP32 anunciado como `MusicLED-ESP32`. Si no conecta, la
+   pantalla indica el motivo cuando lo conoce; usa **Reintentar** y comprueba la
+   alimentación y la cercanía del dispositivo.
 3. Selecciona la pantalla **Manual**, **Música** o **Arcoíris**. La selección
    de pantalla por sí sola no cambia la salida: envía la configuración con el
    botón de aplicación correspondiente o activa **Cambio dinámico**.
@@ -155,8 +157,10 @@ modo música son controles distintos.
 Selecciona **Monocolor** o **Multicolor**. En multicolor, **Velocidad** ajusta
 el tiempo entre pasos de color: un valor menor produce cambios más rápidos.
 **Duración del destello** ajusta el tiempo encendido y **Apagado gradual**
-activa o desactiva la transición de brillo descrita en la sección siguiente.
-El brillo de cada destello también depende del nivel de audio medido.
+activa o desactiva la transición de brillo. **Transición de apagado** regula
+cuánto dura esa bajada y **Brillo de música** ajusta la intensidad final de
+ambos submodos. El brillo de cada destello también depende del nivel de audio
+medido.
 
 ### Arcoíris
 
@@ -189,13 +193,26 @@ intervalos entre destellos, o 80 ms si todavía no hay un intervalo válido.
 Los valores intermedios se interpolan. Al 100 % la luz permanece encendida
 hasta el siguiente destello o hasta cambiar de modo, incluso si este se retrasa.
 
-El botón **Apagado gradual** activa o desactiva una bajada lineal del brillo
-durante la duración seleccionada. Con el control al 100 %, la transición llega
-aproximadamente al 10 % del brillo inicial y lo mantiene hasta el siguiente
-destello; la visibilidad de ese mínimo depende de la tira. Con
-transición desactivada, el brillo permanece constante. Los cambios se aplican
-con **Aplicar configuración** o automáticamente con **Cambio dinámico**. Ambas
-selecciones se conservan al cambiar de pantalla mientras la app siga abierta.
+El botón **Apagado gradual** activa o desactiva la bajada lineal. Con el botón
+activado, **Transición de apagado** define qué porcentaje de la duración del
+destello se dedica a esa bajada: 0 % equivale a un corte inmediato y 100 % a
+atenuar durante todo el destello. Los valores intermedios mantienen primero el
+brillo y atenúan al final. La transición nunca alarga la duración seleccionada;
+por tanto, si el destello es corto, también lo es su transición máxima. Si el
+botón está desactivado, el slider no modifica la salida.
+
+Con **Duración del destello** al 100 %, el apagado gradual llega aproximadamente
+al 10 % del brillo inicial y lo mantiene hasta el siguiente destello; la
+visibilidad de ese mínimo depende de la tira. Sin transición, el brillo
+permanece constante. **Brillo de música** multiplica la salida de 0 a 100 %:
+0 % apaga los LED y 100 % conserva el brillo anterior. No modifica la detección
+de audio ni el seguimiento de tempo.
+Al abrir la app, la transición y el brillo comienzan en 100 %; el apagado
+gradual comienza desactivado.
+
+Los cambios se aplican con **Aplicar configuración** o automáticamente con
+**Cambio dinámico**. Las selecciones de duración, transición y brillo se
+conservan al cambiar de pantalla mientras la app siga abierta.
 
 El siguiente bombo no se conoce de antemano: cambios de tempo, golpes perdidos,
 falsos o irregulares y el tiempo de procesamiento pueden hacer que la duración
@@ -203,11 +220,9 @@ estimada no coincida exactamente con el próximo golpe. Al 100 % no se apaga
 por temporizador; sin nuevos destellos puede permanecer encendido indefinidamente.
 La predicción también puede continuar durante silencios, como se indica abajo.
 
-El comando BLE es `MUSIC,opcion,submodo,paso_ms,duracion_porcentaje`: `opcion`
-es `400` sin transición y `401` con transición. El último campo es opcional y
-una app anterior que envía `400` mantiene la transición desactivada. El firmware
-de la versión anterior ignoraba `opcion`, por lo que seguirá funcionando pero
-sin apagado gradual. Se necesitan la app y el firmware nuevos para ambas mejoras.
+La app actual envía la configuración musical con `M2`; el firmware conserva
+además el comando `MUSIC` para aplicaciones anteriores. Se necesitan la app y
+el firmware actualizados para usar los nuevos controles de transición y brillo.
 
 ### Firmware experimental con predicción de ritmo
 
@@ -266,16 +281,22 @@ autenticación BLE adicional, por lo que conviene usarlo en un entorno controlad
 | Comando | Función |
 | --- | --- |
 | `MANUAL,R,G,B` | Cambia a manual y aplica canales entre 0 y 255. |
-| `MUSIC,opcion,submodo,paso_ms,duracion` | Activa música; `submodo` es 0 para monocolor o 1 para multicolor. |
+| `M2,submodo,paso,duracion,fade,transicion,brillo` | Configura música con los valores numéricos en base 36. |
+| `MUSIC,opcion,submodo,paso_ms,duracion` | Formato anterior para configurar música. |
 | `RAINBOW,paso_ms,brillo` | Activa arcoíris con intervalo en milisegundos y brillo porcentual. |
 | `COLOR,R,G,B` | Alternativa de texto para cambiar a manual. |
 | `DEBUG,0` / `DEBUG,1` | Desactiva o activa los registros de diagnóstico. |
 
-En `MUSIC`, la duración es 0–100 y `opcion` es 400 sin apagado gradual o 401
-con él. La app conserva el mensaje en un máximo de 20 bytes para la conexión
-BLE. El firmware también acepta el mensaje anterior sin duración: en ese caso
-usa 0 %. La app y el ESP32 no sincronizan ajustes guardados entre reinicios;
-después de reconectar o reiniciar, vuelve a enviar la configuración deseada.
+En `M2`, `submodo` y `fade` son 0 o 1; `paso` representa 5–5000 ms, y
+`duracion`, `transicion` y `brillo` representan 0–100 %. Todos se codifican en
+base 36 para mantener el mensaje dentro de 20 bytes BLE; por ejemplo,
+`M2,1,3UW,2S,1,2S,2S` representa paso 5000 y los tres porcentajes en 100.
+En el formato anterior `MUSIC`, `opcion` es 400 sin apagado gradual o 401 con
+él; al usarlo, transición y brillo quedan al 100 %. Si falta la duración, se
+usa 0 %. Una app antigua funciona con el firmware nuevo, pero una app nueva
+requiere el firmware nuevo: una respuesta de escritura BLE no confirma que
+un firmware anterior haya entendido `M2`. La app y el ESP32 no sincronizan
+ajustes guardados entre reinicios; vuelve a enviar la configuración deseada.
 
 ## Compilación y carga
 
@@ -330,6 +351,7 @@ Android.
 | [`src/beat_detector.h`](src/beat_detector.h) | Detección adaptativa de ataques de graves. |
 | [`src/tempo_tracker.h`](src/tempo_tracker.h) y [`src/beat_recovery.h`](src/beat_recovery.h) | Seguimiento predictivo del tempo y recuperación experimental de golpes. |
 | [`src/flash_duration.h`](src/flash_duration.h) | Duración y curva de atenuación de los destellos. |
+| [`src/music_config.h`](src/music_config.h) | Decodificación y validación de los ajustes musicales recibidos por BLE. |
 | [`lib/`](lib/) | Interfaz Flutter, selector de color y comunicación BLE. |
 | [`android/`](android/) | Configuración de compilación de la aplicación Android. |
 | [`test/`](test/) | Pruebas de los controles y de los algoritmos. |
@@ -345,6 +367,23 @@ incluye el nivel de fondo estimado (`noise`), ataque y umbral de graves
 (`onset`, `threshold`), proporción de graves (`bass`) y número de muestras
 próximas a los extremos del ADC (`clipped`) por ventana. Las muestras cercanas
 a los extremos indican posible saturación, que debe verificarse en el equipo.
+
+### La app envía la configuración pero la luz no cambia
+
+«Configuración enviada» solo indica que la escritura BLE fue aceptada. Con el
+monitor serie abierto, pulsa **Aplicar configuración**:
+
+- `[BLE] MUSIC sub=...` confirma que el firmware aplicó los ajustes.
+- `[BLE] Comando no reconocido` indica un firmware que no entiende `M2`. Haz una
+  compilación limpia y vuelve a cargarlo:
+
+  ```powershell
+  pio run -e esp32dev_predictivo -t clean
+  pio run -e esp32dev_predictivo -t upload --upload-port COM5
+  ```
+
+- Si no aparece ninguna línea `[BLE]`, comprueba que la app esté conectada a
+  esta placa.
 
 ### Visualización de audio en el PC
 
